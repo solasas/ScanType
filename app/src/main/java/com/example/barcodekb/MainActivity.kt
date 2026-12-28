@@ -13,22 +13,29 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Size
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
 import com.example.barcodekb.ui.AppTheme
 import com.example.barcodekb.ui.DeviceDialog
 import com.example.barcodekb.ui.PermissionScreen
 import com.example.barcodekb.ui.ScannerScreen
+import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 
 data class Scan(val code: String, val result: SendResult)
@@ -36,10 +43,15 @@ data class Scan(val code: String, val result: SendResult)
 @SuppressLint("MissingPermission")
 class MainActivity : ComponentActivity() {
 
-    private var keyboard: HidKeyboard? = null
-    private val scanner = BarcodeScanning.getClient()
-    private var lastCode = ""
-    private var lastSeen = 0L
+    private var keyboard: LaptopKeyboard? = null
+    private val scanner = BarcodeScanning.getClient(
+        BarcodeScannerOptions.Builder().setBarcodeFormats(
+            Barcode.FORMAT_EAN_13, Barcode.FORMAT_EAN_8, Barcode.FORMAT_UPC_A, Barcode.FORMAT_UPC_E,
+            Barcode.FORMAT_CODE_128, Barcode.FORMAT_CODE_39, Barcode.FORMAT_ITF,
+            Barcode.FORMAT_QR_CODE, Barcode.FORMAT_DATA_MATRIX
+        ).build()
+    )
+    private val filter = ScanFilter()
 
     private var allowed by mutableStateOf(false)
     private var askInSettings by mutableStateOf(false)
@@ -79,7 +91,7 @@ class MainActivity : ComponentActivity() {
                         onPair = { startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)) },
                         onConnect = ::chooseDevice,
                         onTurnOn = { startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) },
-                        onRetry = { keyboard?.register() }
+                        onRetry = { keyboard?.retry() }
                     )
                     devices?.let { list ->
                         DeviceDialog(
@@ -97,7 +109,12 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Covers access granted from the system settings screen
         if (!allowed && missing().isEmpty()) begin()
-        keyboard?.register()
+        keyboard?.resume()
+    }
+
+    override fun onPause() {
+        keyboard?.pause()
+        super.onPause()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -121,8 +138,32 @@ class MainActivity : ComponentActivity() {
     private fun begin() {
         if (allowed) return
         allowed = true
-        keyboard = HidKeyboard(this) { state = it }.also { it.start() }
+        if (HidKeyboard.isMissing(this)) useBle()
+        else {
+            val hid = HidKeyboard(this) { if (it == KeyboardState.Unsupported) useBle() else state = it }
+            keyboard = hid // before start(), which may switch to Low Energy straight away
+            hid.start()
+        }
         startCamera()
+    }
+
+    /** For phones without the normal Bluetooth keyboard service. */
+    private fun useBle() {
+        keyboard?.stop()
+        keyboard = BleKeyboard(this) { state = it }.also {
+            it.start()
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) it.show()
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        keyboard?.show()
+    }
+
+    override fun onStop() {
+        keyboard?.hide()
+        super.onStop()
     }
 
     /** Computers first, since earbuds and watches are listed too. */
@@ -137,12 +178,28 @@ class MainActivity : ComponentActivity() {
         val controller = LifecycleCameraController(this)
         controller.setEnabledUseCases(CameraController.IMAGE_ANALYSIS)
         controller.imageAnalysisBackpressureStrategy = ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
+        // The default is 640x480, too coarse for small barcodes
+        controller.imageAnalysisResolutionSelector = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+            .setResolutionStrategy(
+                ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
+            )
+            .build()
         controller.setImageAnalysisAnalyzer(mainExecutor) { frame ->
             val image = frame.image
             if (image == null) { frame.close(); return@setImageAnalysisAnalyzer }
             scanner.process(InputImage.fromMediaImage(image, frame.imageInfo.rotationDegrees))
                 .addOnSuccessListener { codes ->
-                    codes.firstOrNull()?.rawValue?.let { onCode(it) }
+                    // The code nearest the middle is the one being aimed at
+                    val turned = frame.imageInfo.rotationDegrees % 180 != 0
+                    val midX = (if (turned) frame.height else frame.width) / 2
+                    val midY = (if (turned) frame.width else frame.height) / 2
+                    codes.filter { it.rawValue != null }.minByOrNull { code ->
+                        val box = code.boundingBox ?: return@minByOrNull Int.MAX_VALUE
+                        val dx = box.centerX() - midX
+                        val dy = box.centerY() - midY
+                        dx * dx + dy * dy
+                    }?.let { onCode(it) }
                 }
                 .addOnCompleteListener { frame.close() }
         }
@@ -150,13 +207,11 @@ class MainActivity : ComponentActivity() {
         camera = controller
     }
 
-    /** Handle each code once; it must leave the view for 2 s before it repeats. */
-    private fun onCode(code: String) {
-        val now = SystemClock.elapsedRealtime()
-        val repeat = code == lastCode && now - lastSeen < 2000
-        lastSeen = now
-        if (repeat) return
-        lastCode = code
+    private fun onCode(barcode: Barcode) {
+        val code = barcode.rawValue ?: return
+        // These formats often have no check digit, so a misread can look valid
+        val weak = barcode.format == Barcode.FORMAT_ITF || barcode.format == Barcode.FORMAT_CODE_39
+        if (!filter.accept(code, if (weak) 4 else 2, SystemClock.elapsedRealtime())) return
         keyboard?.type(code) { lastScan = Scan(code, it) }
     }
 

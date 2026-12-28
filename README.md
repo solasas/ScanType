@@ -9,13 +9,15 @@ ScanType types the text on your laptop over Bluetooth, followed by Enter.
 
 ## What you need
 
-- A phone with Android 9 or newer that supports the Bluetooth keyboard (HID Device)
-  profile. Some phone makers turn this off.
+- A phone with Android 9 or newer. ScanType uses the phone's Bluetooth keyboard (HID Device)
+  profile. If the phone maker removed it, version 2.1 and newer use Bluetooth Low Energy instead.
 - A laptop with Bluetooth, using a US keyboard layout.
 
 | Phone | Android | Laptop | Pairing and typing |
 |---|---|---|---|
-| realme RMX3360 | 13 | macOS | Confirmed with version 1.0, not yet re-tested with 2.0 |
+| realme RMX3360 | 13 | macOS | Confirmed with version 1.0, not re-tested since |
+| realme 5 (RMX1911) | 10 | macOS | Works with 2.1, using Bluetooth Low Energy |
+| HONOR 9X (STK-L22) | 10 | macOS | Paired, but the Mac's Bluetooth crashed while connecting (2.0) |
 
 Windows and Linux laptops have not been tested yet.
 
@@ -58,6 +60,11 @@ You only need to do this once per laptop.
 
 If macOS opens Keyboard Setup Assistant, close it.
 
+**If ScanType shows no Pair button,** the phone is using Bluetooth Low Energy, and the laptop has to
+start the connection. Close the phone's Bluetooth settings, keep ScanType open, and connect to the
+phone from the laptop's Bluetooth settings. After that it reconnects by itself, usually within
+10 seconds of opening ScanType.
+
 ## Use
 
 1. Click into any text box on the laptop.
@@ -74,7 +81,8 @@ screen: Android disconnects the keyboard when you switch apps or lock the phone.
 | **Phone not supported** | The phone can't act as a Bluetooth keyboard. Try another phone. |
 | **Keyboard unavailable** | Close other apps that use the phone as a keyboard or mouse, then tap **Try again**. |
 | Paired but won't connect | Keep ScanType open and tap **Connect**. If that fails, remove the pairing on both devices and pair again. |
-| Disconnected after switching apps | Return to ScanType and tap **Connect**. |
+| Disconnected after switching apps | Return to ScanType and tap **Connect**. With Bluetooth Low Energy, wait a few seconds; if nothing happens, press Home and reopen ScanType. |
+| Connected in the laptop's settings, but not in ScanType | The laptop paired with the phone itself, not its keyboard. Remove the pairing on both, close the phone's Bluetooth settings and pair again with ScanType open. |
 | Wrong symbols are typed | Set the laptop's keyboard layout to US. |
 | **Not sent: can't type…** | The code contains a character outside the US layout, so nothing was sent. |
 
@@ -82,7 +90,7 @@ screen: Android disconnects the keyboard when you switch apps or lock the phone.
 
 - Only printable ASCII characters, Tab and Enter can be typed.
 - Scans are not saved, and Enter is always added after each one.
-- It doesn't reconnect automatically yet.
+- It only reconnects automatically when using Bluetooth Low Energy.
 
 ## Build from source
 

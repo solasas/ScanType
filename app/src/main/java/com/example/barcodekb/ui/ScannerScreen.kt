@@ -127,6 +127,10 @@ private fun StatusCard(
                 ?: stringResource(R.string.status_ready_detail)
             if (state.failedName != null) { tone = Tone.Error; icon = R.drawable.ic_error }
         }
+        is KeyboardState.Waiting -> {
+            title = stringResource(R.string.status_ready)
+            detail = stringResource(R.string.status_waiting_detail, state.phoneName)
+        }
         is KeyboardState.Connecting -> {
             title = stringResource(R.string.status_connecting)
             detail = state.name

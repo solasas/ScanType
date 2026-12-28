@@ -4,14 +4,15 @@
     <string name="status_starting">Starting…</string>
     <string name="status_starting_detail">Setting up the Bluetooth keyboard</string>
     <string name="status_unsupported">Phone not supported</string>
-    <string name="status_unsupported_detail">This phone can\'t act as a Bluetooth keyboard. Try another phone.</string>
+    <string name="status_unsupported_detail">The phone maker has turned off Bluetooth keyboard mode, so this phone can\'t type on a laptop. Try another phone.</string>
     <string name="status_bluetooth_off">Bluetooth is off</string>
     <string name="status_bluetooth_off_detail">Turn it on to connect to your laptop.</string>
     <string name="status_not_registered">Keyboard unavailable</string>
-    <string name="status_not_registered_detail">Another app may be using the Bluetooth keyboard. Close it and try again.</string>
+    <string name="status_not_registered_detail">Turn Bluetooth off and on, then try again. Also close any app that uses this phone as a keyboard or mouse.</string>
     <string name="status_ready">Not connected</string>
     <string name="status_ready_detail">New laptop: tap Pair, then choose this phone in the laptop\'s Bluetooth settings. Already paired: tap Connect.</string>
-    <string name="status_connect_failed">Couldn\'t connect to %1$s. Check that it\'s awake and nearby. If it still fails, remove the pairing on both devices and pair again.</string>
+    <string name="status_waiting_detail">In your laptop\'s Bluetooth settings, connect to %1$s. Keep this app open and this phone\'s Bluetooth settings closed. A paired laptop reconnects by itself.</string>
+    <string name="status_connect_failed">Couldn\'t connect to %1$s. Check that it\'s awake and nearby. If it keeps failing, remove the pairing on both devices, restart them and pair again.</string>
     <string name="status_connecting">Connecting…</string>
     <string name="status_connected">Connected</string>
 
