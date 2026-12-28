@@ -75,9 +75,14 @@ class MainActivity : ComponentActivity() {
         permissions.launch(needed.toTypedArray())
     }
 
+    override fun onResume() {
+        super.onResume()
+        keyboard?.register()
+    }
+
     private fun begin() {
         keyboard = HidKeyboard(this) { msg -> runOnUiThread { status.text = msg } }
-            .also { it.start(this) }
+            .also { it.start() }
         startCamera()
     }
 

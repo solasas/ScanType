@@ -7,12 +7,13 @@ import java.util.concurrent.Executors
 
 /** Makes the phone appear to the laptop as a standard Bluetooth keyboard. */
 @SuppressLint("MissingPermission") // permissions are requested in MainActivity
-class HidKeyboard(context: Context, private val onStatus: (String) -> Unit) {
+class HidKeyboard(private val context: Context, private val onStatus: (String) -> Unit) {
 
     private val adapter = context.getSystemService(BluetoothManager::class.java).adapter
     private val worker = Executors.newSingleThreadExecutor()
     private var hid: BluetoothHidDevice? = null
     @Volatile private var host: BluetoothDevice? = null
+    private var registered = false // main thread only
 
     // Standard 8-byte keyboard report: modifier, reserved, 6 key codes
     private val descriptor = intArrayOf(
@@ -27,7 +28,12 @@ class HidKeyboard(context: Context, private val onStatus: (String) -> Unit) {
 
     private val callback = object : BluetoothHidDevice.Callback() {
         override fun onAppStatusChanged(device: BluetoothDevice?, registered: Boolean) {
-            if (!registered) { onStatus("Keyboard not registered"); return }
+            this@HidKeyboard.registered = registered
+            if (!registered) {
+                host = null
+                onStatus("Keyboard not registered")
+                return
+            }
             onStatus("Ready. Pair from the laptop, or tap Connect")
         }
 
@@ -42,18 +48,34 @@ class HidKeyboard(context: Context, private val onStatus: (String) -> Unit) {
         }
     }
 
-    fun start(context: Context) {
+    fun start() {
         adapter.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
                 hid = proxy as BluetoothHidDevice
-                val sdp = BluetoothHidDeviceAppSdpSettings(
-                    "Barcode Keyboard", "Barcode scanner", "Example",
-                    BluetoothHidDevice.SUBCLASS1_KEYBOARD, descriptor
-                )
-                hid?.registerApp(sdp, null, null, context.mainExecutor, callback)
+                register()
             }
-            override fun onServiceDisconnected(profile: Int) { hid = null }
+            override fun onServiceDisconnected(profile: Int) {
+                hid = null
+                host = null
+                registered = false
+            }
         }, BluetoothProfile.HID_DEVICE)
+    }
+
+    /**
+     * Android unregisters the keyboard whenever the app leaves the foreground, so this
+     * must be called each time the app returns. Does nothing if already registered.
+     */
+    fun register() {
+        val keyboard = hid ?: return
+        if (registered) return
+        val sdp = BluetoothHidDeviceAppSdpSettings(
+            "Barcode Keyboard", "Barcode scanner", "Example",
+            BluetoothHidDevice.SUBCLASS1_KEYBOARD, descriptor
+        )
+        if (!keyboard.registerApp(sdp, null, null, context.mainExecutor, callback)) {
+            onStatus("Keyboard not registered")
+        }
     }
 
     fun pairedDevices(): List<BluetoothDevice> = adapter.bondedDevices.toList()
