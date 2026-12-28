@@ -33,10 +33,13 @@ import java.util.concurrent.TimeUnit
  * Bluetooth keyboard service. The laptop always starts the connection.
  *
  * The keyboard must never disappear while a laptop is connected: macOS then remembers the phone
- * as "not a keyboard" until it is paired again. So the link is dropped before the app goes away.
+ * as "not a keyboard". So one keyboard is kept for as long as the process lives, whatever screens
+ * come and go, and the link is dropped whenever the app leaves the screen.
  */
 @SuppressLint("MissingPermission") // permissions are requested in MainActivity
-class BleKeyboard(private val context: Context, private val onState: (KeyboardState) -> Unit) : LaptopKeyboard {
+class BleKeyboard private constructor(private val context: Context) : LaptopKeyboard {
+
+    private var onState: (KeyboardState) -> Unit = {}
 
     private val manager = context.getSystemService(BluetoothManager::class.java)
     private val adapter: BluetoothAdapter? = manager?.adapter
@@ -53,7 +56,10 @@ class BleKeyboard(private val context: Context, private val onState: (KeyboardSt
     private var visible = false
     private var servicesReady = false
     private var advertising = false
-    private var stopped = false
+    private var started = false
+    private var linked: BluetoothDevice? = null
+    private var reminded = false
+    private var freshLinks = 0
 
     private val bluetoothSwitch = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -68,18 +74,22 @@ class BleKeyboard(private val context: Context, private val onState: (KeyboardSt
     }
 
     override fun start() {
+        if (started) return
+        started = true
         context.registerReceiver(bluetoothSwitch, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
     }
 
     override fun show() {
         visible = true
+        freshLinks = 0
         open()
     }
 
     override fun hide() {
         visible = false
         stopAdvertising()
-        laptop?.let { dropLink(it) }
+        main.removeCallbacks(remind)
+        (laptop ?: linked)?.let { dropLink(it) }
         laptop = null
     }
 
@@ -89,7 +99,6 @@ class BleKeyboard(private val context: Context, private val onState: (KeyboardSt
     }
 
     private fun open() {
-        if (stopped) return
         when {
             adapter == null -> onState(KeyboardState.Unsupported)
             !adapter.isEnabled -> onState(KeyboardState.BluetoothOff)
@@ -138,14 +147,53 @@ class BleKeyboard(private val context: Context, private val onState: (KeyboardSt
 
     private fun closeServer() {
         stopAdvertising()
+        main.removeCallbacks(remind)
         servicesReady = false
         laptop = null
         server?.close()
         server = null
     }
 
+    /**
+     * A laptop that linked up but never started listening remembers this phone without a keyboard.
+     * Android announces the change as soon as the link is up, which macOS is not ready for and
+     * ignores. Adding or removing a small service makes Android announce it again. macOS only takes
+     * notice on a link made since it last looked, so if that fails, start again with a fresh link.
+     */
+    private val remind = Runnable {
+        val gatt = server
+        val device = linked
+        if (!visible || !servicesReady || laptop != null || gatt == null || device == null) return@Runnable
+        when {
+            // While the user is still accepting the pairing, this would interrupt it
+            device.bondState != BluetoothDevice.BOND_BONDED -> remindLater()
+            !reminded -> {
+                reminded = true
+                Log.i(TAG, "Laptop has not found the keyboard, sending a reminder")
+                val marker = gatt.getService(MARKER)
+                if (marker != null) gatt.removeService(marker)
+                else gatt.addService(BluetoothGattService(MARKER, BluetoothGattService.SERVICE_TYPE_PRIMARY))
+                remindLater()
+            }
+            else -> freshLink(device)
+        }
+    }
+
+    private fun freshLink(device: BluetoothDevice) {
+        if (freshLinks >= MAX_FRESH_LINKS) return
+        freshLinks++
+        Log.i(TAG, "Asking the laptop to connect again")
+        dropLink(device)
+    }
+
+    private fun remindLater() {
+        main.removeCallbacks(remind)
+        main.postDelayed(remind, REMIND_AFTER_MS)
+    }
+
     private fun advertise() {
-        if (laptop == null) onState(KeyboardState.Waiting(adapter?.name.orEmpty()))
+        // The laptop may still be connected when one screen replaces another
+        onState(laptop?.let { KeyboardState.Connected(it.label()) } ?: KeyboardState.Waiting(adapter?.name.orEmpty()))
         if (advertising) return
         val settings = AdvertiseSettings.Builder()
             .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
@@ -181,6 +229,7 @@ class BleKeyboard(private val context: Context, private val onState: (KeyboardSt
     private val callback = object : BluetoothGattServerCallback() {
         override fun onServiceAdded(status: Int, service: BluetoothGattService) {
             main.post {
+                if (service.uuid == MARKER) return@post
                 if (status != BluetoothGatt.GATT_SUCCESS) { closeServer(); onState(KeyboardState.NotRegistered); return@post }
                 val next = pending.removeFirstOrNull()
                 if (next != null) { server?.addService(next); return@post }
@@ -192,6 +241,18 @@ class BleKeyboard(private val context: Context, private val onState: (KeyboardSt
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, state: Int) {
             Log.i(TAG, "Link state $state, bond ${device.bondState}")
             main.post {
+                if (state == BluetoothProfile.STATE_CONNECTED && laptop == null) {
+                    linked = device
+                    reminded = false
+                    // Nobody can have connected before the first advert: this link is left over
+                    // from a run that ended abruptly
+                    if (!advertising && visible && device.bondState == BluetoothDevice.BOND_BONDED) freshLink(device)
+                    else remindLater()
+                }
+                if (state == BluetoothProfile.STATE_DISCONNECTED && device == linked) {
+                    linked = null
+                    main.removeCallbacks(remind)
+                }
                 if (state == BluetoothProfile.STATE_DISCONNECTED && device == laptop) {
                     laptop = null
                     if (visible && servicesReady) onState(KeyboardState.Waiting(adapter?.name.orEmpty()))
@@ -235,7 +296,9 @@ class BleKeyboard(private val context: Context, private val onState: (KeyboardSt
 
     private fun connected(device: BluetoothDevice) {
         if (!visible) { dropLink(device); return }
+        main.removeCallbacks(remind)
         laptop = device
+        freshLinks = 0
         val known = saved.getStringSet(KEY_LAPTOPS, emptySet()).orEmpty()
         if (device.address !in known) saved.edit().putStringSet(KEY_LAPTOPS, known + device.address).apply()
         onState(KeyboardState.Connected(device.label()))
@@ -275,14 +338,8 @@ class BleKeyboard(private val context: Context, private val onState: (KeyboardSt
         return ok
     }
 
-    override fun stop() {
-        hide()
-        stopped = true
-        context.unregisterReceiver(bluetoothSwitch)
-        worker.shutdown()
-        // Let the laptop's link go first, then take the keyboard away
-        main.postDelayed({ closeServer() }, 1_000)
-    }
+    /** Only leaves the screen: taking the keyboard away here would reach a laptop still linked. */
+    override fun stop() = hide()
 
     @Suppress("DEPRECATION")
     private fun BluetoothGattService.add(id: Int, properties: Int, permissions: Int, value: ByteArray) =
@@ -317,23 +374,51 @@ class BleKeyboard(private val context: Context, private val onState: (KeyboardSt
         add(0x2A50, READ, BluetoothGattCharacteristic.PERMISSION_READ, bytes(2, 0xFF, 0xFF, 1, 0, 1, 0))
     }
 
-    private companion object {
-        const val TAG = "BleKeyboard"
-        const val KEY_LAPTOPS = "laptops"
-        const val HID_SERVICE = 0x1812
-        const val REPORT = 0x2A4D
-        const val CLIENT_CONFIG = 0x2902
-        const val READ = BluetoothGattCharacteristic.PROPERTY_READ
-        const val WRITE = BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE
-        const val NOTIFY = BluetoothGattCharacteristic.PROPERTY_NOTIFY
-        const val READ_ENCRYPTED = BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED
-        const val WRITE_ENCRYPTED = BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED
+    /** One screen's use of the shared keyboard. A screen that was replaced can no longer affect it. */
+    private class Session(
+        private val keyboard: BleKeyboard, private val onState: (KeyboardState) -> Unit
+    ) : LaptopKeyboard by keyboard {
+        private fun ifCurrent(action: () -> Unit) { if (keyboard.onState === onState) action() }
 
-        fun uuid(id: Int): UUID = UUID.fromString("%08x-0000-1000-8000-00805f9b34fb".format(id))
-        fun bytes(vararg values: Int) = ByteArray(values.size) { values[it].toByte() }
+        override fun show() {
+            keyboard.onState = onState
+            keyboard.show()
+        }
+        override fun hide() = ifCurrent { keyboard.hide() }
+        override fun stop() = ifCurrent {
+            keyboard.stop()
+            keyboard.onState = {}
+        }
+    }
+
+    companion object {
+        @SuppressLint("StaticFieldLeak") // holds the application context only
+        private var shared: BleKeyboard? = null
+
+        fun attach(context: Context, onState: (KeyboardState) -> Unit): LaptopKeyboard {
+            val keyboard = shared ?: BleKeyboard(context.applicationContext).also { shared = it }
+            return Session(keyboard, onState)
+        }
+
+        private const val TAG = "BleKeyboard"
+        private const val REMIND_AFTER_MS = 3_000L
+        private const val MAX_FRESH_LINKS = 3
+        private val MARKER: UUID = UUID.fromString("6f0d3c52-8a1e-4b7f-9c35-2d5b1f7e4a90")
+        private const val KEY_LAPTOPS = "laptops"
+        private const val HID_SERVICE = 0x1812
+        private const val REPORT = 0x2A4D
+        private const val CLIENT_CONFIG = 0x2902
+        private const val READ = BluetoothGattCharacteristic.PROPERTY_READ
+        private const val WRITE = BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE
+        private const val NOTIFY = BluetoothGattCharacteristic.PROPERTY_NOTIFY
+        private const val READ_ENCRYPTED = BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED
+        private const val WRITE_ENCRYPTED = BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED
+
+        private fun uuid(id: Int): UUID = UUID.fromString("%08x-0000-1000-8000-00805f9b34fb".format(id))
+        private fun bytes(vararg values: Int) = ByteArray(values.size) { values[it].toByte() }
 
         // Same keyboard report as HidKeyboard, with report ID 1
-        val REPORT_MAP = bytes(
+        private val REPORT_MAP = bytes(
             0x05,0x01, 0x09,0x06, 0xA1,0x01, 0x85,0x01,
             0x05,0x07, 0x19,0xE0, 0x29,0xE7, 0x15,0x00, 0x25,0x01,
             0x75,0x01, 0x95,0x08, 0x81,0x02,

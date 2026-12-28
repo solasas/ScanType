@@ -150,7 +150,7 @@ class MainActivity : ComponentActivity() {
     /** For phones without the normal Bluetooth keyboard service. */
     private fun useBle() {
         keyboard?.stop()
-        keyboard = BleKeyboard(this) { state = it }.also {
+        keyboard = BleKeyboard.attach(this) { state = it }.also {
             it.start()
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) it.show()
         }
