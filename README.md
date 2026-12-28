@@ -23,3 +23,4 @@ Keep the app open on screen.
   nothing is sent and the app says why.
 - Some phone makers disable the Bluetooth keyboard (HID Device) profile.
   If the app says "Phone not supported", try another phone.
+# ScanType
