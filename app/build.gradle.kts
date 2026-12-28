@@ -10,8 +10,17 @@ android {
         applicationId = "com.example.barcodekb"
         minSdk = 28          // BluetoothHidDevice needs Android 9+
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0"
+        versionCode = 3
+        versionName = "2.1"
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            // Temporary: test key until release signing is set up. Not for the Play Store.
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -19,6 +28,8 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    // Compress the barcode decoder: a smaller download that still covers every processor type
+    packaging { jniLibs { useLegacyPackaging = true } }
 }
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.01.00"))
