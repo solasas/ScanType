@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Barcode Keyboard</string>
+    <string name="app_name">ScanType</string>
 
     <string name="status_starting">Starting…</string>
     <string name="status_starting_detail">Setting up the Bluetooth keyboard</string>

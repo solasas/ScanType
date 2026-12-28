@@ -1,4 +1,4 @@
-# Barcode Keyboard
+# ScanType
 
 Android app that scans barcodes and types them on a laptop as a Bluetooth HID keyboard.
 Read `docs/SPEC.md` before planning work. Work through `docs/PROMPTS.md` one stage at a time.

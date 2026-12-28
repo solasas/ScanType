@@ -104,7 +104,7 @@ class HidKeyboard(private val context: Context, private val onState: (KeyboardSt
         val keyboard = hid ?: return
         if (registered) return
         val sdp = BluetoothHidDeviceAppSdpSettings(
-            "Barcode Keyboard", "Barcode scanner", "Example",
+            "ScanType", "Barcode scanner", "ScanType",
             BluetoothHidDevice.SUBCLASS1_KEYBOARD, descriptor
         )
         if (!keyboard.registerApp(sdp, null, null, context.mainExecutor, callback)) lost()

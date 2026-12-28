@@ -1,4 +1,4 @@
-# Barcode Keyboard
+# ScanType
 
 Phone scans a barcode, then types it (plus Enter) on a laptop over Bluetooth.
 
