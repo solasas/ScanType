@@ -1,0 +1,42 @@
+<resources>
+    <string name="app_name">Barcode Keyboard</string>
+
+    <string name="status_starting">Starting…</string>
+    <string name="status_starting_detail">Setting up the Bluetooth keyboard</string>
+    <string name="status_unsupported">Phone not supported</string>
+    <string name="status_unsupported_detail">This phone can\'t act as a Bluetooth keyboard. Try another phone.</string>
+    <string name="status_bluetooth_off">Bluetooth is off</string>
+    <string name="status_bluetooth_off_detail">Turn it on to connect to your laptop.</string>
+    <string name="status_not_registered">Keyboard unavailable</string>
+    <string name="status_not_registered_detail">Another app may be using the Bluetooth keyboard. Close it and try again.</string>
+    <string name="status_ready">Not connected</string>
+    <string name="status_ready_detail">New laptop: tap Pair, then choose this phone in the laptop\'s Bluetooth settings. Already paired: tap Connect.</string>
+    <string name="status_connect_failed">Couldn\'t connect to %1$s. Check that it\'s awake and nearby. If it still fails, remove the pairing on both devices and pair again.</string>
+    <string name="status_connecting">Connecting…</string>
+    <string name="status_connected">Connected</string>
+
+    <string name="action_pair">Pair</string>
+    <string name="action_connect">Connect</string>
+    <string name="action_turn_on">Turn on Bluetooth</string>
+    <string name="action_retry">Try again</string>
+    <string name="action_cancel">Cancel</string>
+
+    <string name="camera_hint">Point the camera at a barcode</string>
+    <string name="camera_description">Camera preview for scanning barcodes</string>
+
+    <string name="result_empty">Your last scan appears here</string>
+    <string name="result_sending">Typing…</string>
+    <string name="result_sent">Typed on laptop</string>
+    <string name="result_not_connected">Not sent: no laptop connected</string>
+    <string name="result_untypeable">Not sent: can\'t type %1$s</string>
+    <string name="result_failed">Connection failed while typing. Check the text on your laptop.</string>
+
+    <string name="devices_title">Choose your laptop</string>
+    <string name="devices_empty">No paired devices yet. Use Pair to add your laptop.</string>
+
+    <string name="permission_title">Two permissions needed</string>
+    <string name="permission_detail">The camera reads barcodes. Nearby devices lets this phone type on your laptop over Bluetooth. Scans never go to a server.</string>
+    <string name="permission_allow">Allow access</string>
+    <string name="permission_settings">Open app settings</string>
+    <string name="permission_settings_hint">Access was denied. Open Permissions in app settings and allow Camera and Nearby devices.</string>
+</resources>

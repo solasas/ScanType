@@ -1,19 +1,43 @@
 package com.example.barcodekb
 
 import android.annotation.SuppressLint
-import android.bluetooth.*
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothHidDevice
+import android.bluetooth.BluetoothHidDeviceAppSdpSettings
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
 import android.content.Context
 import java.util.concurrent.Executors
 
-/** Makes the phone appear to the laptop as a standard Bluetooth keyboard. */
-@SuppressLint("MissingPermission") // permissions are requested in MainActivity
-class HidKeyboard(private val context: Context, private val onStatus: (String) -> Unit) {
+sealed interface KeyboardState {
+    data object Starting : KeyboardState
+    data object Unsupported : KeyboardState
+    data object BluetoothOff : KeyboardState
+    data object NotRegistered : KeyboardState
+    /** [failedName] is set when the last connection attempt failed. */
+    data class Ready(val failedName: String? = null) : KeyboardState
+    data class Connecting(val name: String) : KeyboardState
+    data class Connected(val name: String) : KeyboardState
+}
 
-    private val adapter = context.getSystemService(BluetoothManager::class.java).adapter
+sealed interface SendResult {
+    data object Sending : SendResult
+    data object Sent : SendResult
+    data object NotConnected : SendResult
+    data class Untypeable(val char: Char) : SendResult
+    data object Failed : SendResult
+}
+
+/** Makes the phone appear to the laptop as a standard Bluetooth keyboard. Use from the main thread. */
+@SuppressLint("MissingPermission") // permissions are requested in MainActivity
+class HidKeyboard(private val context: Context, private val onState: (KeyboardState) -> Unit) {
+
+    private val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
     private val worker = Executors.newSingleThreadExecutor()
     private var hid: BluetoothHidDevice? = null
-    @Volatile private var host: BluetoothDevice? = null
-    private var registered = false // main thread only
+    private var host: BluetoothDevice? = null
+    private var connectingName: String? = null
+    private var registered = false
 
     // Standard 8-byte keyboard report: modifier, reserved, 6 key codes
     private val descriptor = intArrayOf(
@@ -29,37 +53,47 @@ class HidKeyboard(private val context: Context, private val onStatus: (String) -
     private val callback = object : BluetoothHidDevice.Callback() {
         override fun onAppStatusChanged(device: BluetoothDevice?, registered: Boolean) {
             this@HidKeyboard.registered = registered
-            if (!registered) {
-                host = null
-                onStatus("Keyboard not registered")
-                return
-            }
-            onStatus("Ready. Pair from the laptop, or tap Connect")
+            if (registered) onState(KeyboardState.Ready()) else lost()
         }
 
         override fun onConnectionStateChanged(device: BluetoothDevice, state: Int) {
-            if (state == BluetoothProfile.STATE_CONNECTED) {
-                host = device
-                onStatus("Connected to ${device.name}")
-            } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
-                host = null
-                onStatus("Disconnected")
+            when (state) {
+                BluetoothProfile.STATE_CONNECTING -> {
+                    connectingName = device.label()
+                    onState(KeyboardState.Connecting(device.label()))
+                }
+                BluetoothProfile.STATE_CONNECTED -> {
+                    host = device
+                    connectingName = null
+                    onState(KeyboardState.Connected(device.label()))
+                }
+                BluetoothProfile.STATE_DISCONNECTED -> {
+                    val failed = connectingName
+                    host = null
+                    connectingName = null
+                    if (registered) onState(KeyboardState.Ready(failed)) else lost()
+                }
             }
         }
     }
 
     fun start() {
-        adapter.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
+        val bound = adapter?.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
                 hid = proxy as BluetoothHidDevice
                 register()
             }
             override fun onServiceDisconnected(profile: Int) {
                 hid = null
-                host = null
                 registered = false
+                lost()
             }
-        }, BluetoothProfile.HID_DEVICE)
+        }, BluetoothProfile.HID_DEVICE) ?: false
+        when {
+            adapter == null -> onState(KeyboardState.Unsupported)
+            !adapter.isEnabled -> onState(KeyboardState.BluetoothOff)
+            !bound -> onState(KeyboardState.Unsupported)
+        }
     }
 
     /**
@@ -73,65 +107,64 @@ class HidKeyboard(private val context: Context, private val onStatus: (String) -
             "Barcode Keyboard", "Barcode scanner", "Example",
             BluetoothHidDevice.SUBCLASS1_KEYBOARD, descriptor
         )
-        if (!keyboard.registerApp(sdp, null, null, context.mainExecutor, callback)) {
-            onStatus("Keyboard not registered")
+        if (!keyboard.registerApp(sdp, null, null, context.mainExecutor, callback)) lost()
+    }
+
+    private fun lost() {
+        host = null
+        connectingName = null
+        onState(
+            if (adapter?.isEnabled == true) KeyboardState.NotRegistered
+            else KeyboardState.BluetoothOff
+        )
+    }
+
+    fun pairedDevices(): List<BluetoothDevice> = adapter?.bondedDevices.orEmpty().toList()
+
+    fun connect(device: BluetoothDevice) {
+        val name = device.label()
+        connectingName = name
+        onState(KeyboardState.Connecting(name))
+        if (hid?.connect(device) != true) {
+            connectingName = null
+            onState(KeyboardState.Ready(name))
         }
     }
 
-    fun pairedDevices(): List<BluetoothDevice> = adapter.bondedDevices.toList()
-
-    fun connect(device: BluetoothDevice) { hid?.connect(device) }
-
-    /** Types the text followed by Enter. Returns false if no laptop is connected. */
-    fun type(text: String): Boolean {
-        val target = host ?: return false
-        val keyboard = hid ?: return false
+    /**
+     * Types the text followed by Enter. If any character can't be typed, nothing is sent.
+     * [onResult] is always called on the main thread.
+     */
+    fun type(text: String, onResult: (SendResult) -> Unit) {
+        val target = host
+        val keyboard = hid
+        if (target == null || keyboard == null) { onResult(SendResult.NotConnected); return }
+        val keys = (text + "\n").map { c ->
+            KeyMap.keyFor(c) ?: run { onResult(SendResult.Untypeable(c)); return }
+        }
+        onResult(SendResult.Sending)
         worker.execute {
-            for (c in text + "\n") {
-                val (mod, key) = keyFor(c) ?: continue
-                val down = ByteArray(8).also { it[0] = mod.toByte(); it[2] = key.toByte() }
-                keyboard.sendReport(target, 0, down)
-                Thread.sleep(8)
-                keyboard.sendReport(target, 0, ByteArray(8)) // release
-                Thread.sleep(8)
-            }
-        }
-        return true
-    }
-
-    /** US keyboard layout: character -> (modifier, HID key code). */
-    private fun keyFor(c: Char): Pair<Int, Int>? {
-        val shift = 0x02
-        return when (c) {
-            in 'a'..'z' -> 0 to 4 + (c - 'a')
-            in 'A'..'Z' -> shift to 4 + (c - 'A')
-            in '1'..'9' -> 0 to 30 + (c - '1')
-            '0' -> 0 to 39
-            '\n' -> 0 to 40
-            '\t' -> 0 to 43
-            ' ' -> 0 to 44
-            else -> {
-                val plain = "-=[]\\"
-                val shifted = "_+{}|"
-                val codes = intArrayOf(45, 46, 47, 48, 49)
-                val plain2 = ";'`,./"
-                val shifted2 = ":\"~<>?"
-                val digitSymbols = "!@#$%^&*()"
-                when {
-                    c in plain -> 0 to codes[plain.indexOf(c)]
-                    c in shifted -> shift to codes[shifted.indexOf(c)]
-                    c in plain2 -> 0 to 51 + plain2.indexOf(c)
-                    c in shifted2 -> shift to 51 + shifted2.indexOf(c)
-                    c in digitSymbols -> shift to 30 + digitSymbols.indexOf(c)
-                    else -> null
+            val ok = keys.all { key ->
+                val down = ByteArray(8).also {
+                    it[0] = key.modifier.toByte()
+                    it[2] = key.code.toByte()
                 }
+                val pressed = keyboard.sendReport(target, 0, down)
+                Thread.sleep(8)
+                val released = keyboard.sendReport(target, 0, ByteArray(8))
+                Thread.sleep(8)
+                pressed && released
             }
+            context.mainExecutor.execute { onResult(if (ok) SendResult.Sent else SendResult.Failed) }
         }
     }
 
     fun stop() {
         hid?.unregisterApp()
-        hid?.let { adapter.closeProfileProxy(BluetoothProfile.HID_DEVICE, it) }
+        hid?.let { adapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, it) }
         worker.shutdown()
     }
 }
+
+@SuppressLint("MissingPermission")
+fun BluetoothDevice.label(): String = name ?: address

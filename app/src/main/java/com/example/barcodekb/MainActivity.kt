@@ -2,107 +2,142 @@ package com.example.barcodekb
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.app.AlertDialog
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
+import android.bluetooth.BluetoothDevice
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
+import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
-import androidx.camera.view.PreviewView
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.example.barcodekb.ui.AppTheme
+import com.example.barcodekb.ui.DeviceDialog
+import com.example.barcodekb.ui.PermissionScreen
+import com.example.barcodekb.ui.ScannerScreen
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
+
+data class Scan(val code: String, val result: SendResult)
 
 @SuppressLint("MissingPermission")
 class MainActivity : ComponentActivity() {
 
-    private lateinit var status: TextView
-    private lateinit var result: TextView
-    private lateinit var preview: PreviewView
     private var keyboard: HidKeyboard? = null
     private val scanner = BarcodeScanning.getClient()
     private var lastCode = ""
     private var lastSeen = 0L
 
+    private var allowed by mutableStateOf(false)
+    private var askInSettings by mutableStateOf(false)
+    private var state by mutableStateOf<KeyboardState>(KeyboardState.Starting)
+    private var lastScan by mutableStateOf<Scan?>(null)
+    private var devices by mutableStateOf<List<BluetoothDevice>?>(null)
+    private var camera by mutableStateOf<LifecycleCameraController?>(null)
+
+    private val needed = buildList {
+        add(Manifest.permission.CAMERA)
+        if (Build.VERSION.SDK_INT >= 31) {
+            add(Manifest.permission.BLUETOOTH_CONNECT)
+            add(Manifest.permission.BLUETOOTH_ADVERTISE)
+        }
+    }
+
     private val permissions = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { granted ->
-        if (granted.values.all { it }) begin()
-        else status.text = "Camera and Bluetooth permissions are required"
+    ) {
+        if (missing().isEmpty()) begin()
+        else askInSettings = missing().none { shouldShowRequestPermissionRationale(it) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        status = TextView(this).apply { textSize = 16f }
-        result = TextView(this).apply { textSize = 20f }
-        preview = PreviewView(this)
-
-        val discover = Button(this).apply {
-            text = "Make phone discoverable"
-            setOnClickListener {
-                startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE))
+        enableEdgeToEdge()
+        if (missing().isEmpty()) begin()
+        setContent {
+            AppTheme {
+                if (!allowed) {
+                    PermissionScreen(askInSettings, ::requestAccess)
+                } else {
+                    ScannerScreen(
+                        state = state,
+                        lastScan = lastScan,
+                        camera = camera,
+                        onPair = { startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)) },
+                        onConnect = ::chooseDevice,
+                        onTurnOn = { startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) },
+                        onRetry = { keyboard?.register() }
+                    )
+                    devices?.let { list ->
+                        DeviceDialog(
+                            names = list.map { it.label() },
+                            onPick = { devices = null; keyboard?.connect(list[it]) },
+                            onDismiss = { devices = null }
+                        )
+                    }
+                }
             }
         }
-        val connect = Button(this).apply {
-            text = "Connect to paired laptop"
-            setOnClickListener { chooseDevice() }
-        }
-
-        setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            fitsSystemWindows = true
-            setPadding(32, 32, 32, 32)
-            addView(status)
-            addView(discover)
-            addView(connect)
-            addView(preview, LinearLayout.LayoutParams(-1, 0, 1f))
-            addView(result)
-        })
-
-        val needed = mutableListOf(Manifest.permission.CAMERA)
-        if (Build.VERSION.SDK_INT >= 31) {
-            needed += Manifest.permission.BLUETOOTH_CONNECT
-            needed += Manifest.permission.BLUETOOTH_ADVERTISE
-        }
-        permissions.launch(needed.toTypedArray())
     }
 
     override fun onResume() {
         super.onResume()
+        // Covers access granted from the system settings screen
+        if (!allowed && missing().isEmpty()) begin()
         keyboard?.register()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        enableEdgeToEdge() // match system bar icons to the new light or dark theme
+    }
+
+    private fun missing() =
+        needed.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+
+    private fun requestAccess() {
+        if (askInSettings) {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+            )
+        } else {
+            permissions.launch(missing().toTypedArray())
+        }
+    }
+
     private fun begin() {
-        keyboard = HidKeyboard(this) { msg -> runOnUiThread { status.text = msg } }
-            .also { it.start() }
+        if (allowed) return
+        allowed = true
+        keyboard = HidKeyboard(this) { state = it }.also { it.start() }
         startCamera()
     }
 
+    /** Computers first, since earbuds and watches are listed too. */
     private fun chooseDevice() {
-        val kb = keyboard ?: return
-        val devices = kb.pairedDevices()
-        AlertDialog.Builder(this)
-            .setTitle("Paired devices")
-            .setItems(devices.map { it.name ?: it.address }.toTypedArray()) { _, i ->
-                kb.connect(devices[i])
-            }
-            .show()
+        devices = keyboard?.pairedDevices().orEmpty().sortedBy {
+            it.bluetoothClass?.majorDeviceClass != BluetoothClass.Device.Major.COMPUTER
+        }
     }
 
     @androidx.annotation.OptIn(ExperimentalGetImage::class)
     private fun startCamera() {
-        val camera = LifecycleCameraController(this)
-        camera.setEnabledUseCases(CameraController.IMAGE_ANALYSIS)
-        camera.imageAnalysisBackpressureStrategy = ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
-        camera.setImageAnalysisAnalyzer(mainExecutor) { frame ->
+        val controller = LifecycleCameraController(this)
+        controller.setEnabledUseCases(CameraController.IMAGE_ANALYSIS)
+        controller.imageAnalysisBackpressureStrategy = ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
+        controller.setImageAnalysisAnalyzer(mainExecutor) { frame ->
             val image = frame.image
             if (image == null) { frame.close(); return@setImageAnalysisAnalyzer }
             scanner.process(InputImage.fromMediaImage(image, frame.imageInfo.rotationDegrees))
@@ -111,22 +146,18 @@ class MainActivity : ComponentActivity() {
                 }
                 .addOnCompleteListener { frame.close() }
         }
-        camera.bindToLifecycle(this)
-        preview.controller = camera
+        controller.bindToLifecycle(this)
+        camera = controller
     }
 
-    /** Send each code once; it must leave the view for 2 s before it repeats. */
+    /** Handle each code once; it must leave the view for 2 s before it repeats. */
     private fun onCode(code: String) {
         val now = SystemClock.elapsedRealtime()
         val repeat = code == lastCode && now - lastSeen < 2000
         lastSeen = now
         if (repeat) return
-        if (keyboard?.type(code) == true) {
-            lastCode = code
-            result.text = "Sent: $code"
-        } else {
-            result.text = "Not connected: $code"
-        }
+        lastCode = code
+        keyboard?.type(code) { lastScan = Scan(code, it) }
     }
 
     override fun onDestroy() {
