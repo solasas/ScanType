@@ -41,7 +41,7 @@ Turn on **USB debugging** in the phone's Developer options, connect it by USB, t
 in the folder containing the APK:
 
 ```bash
-adb install -r ScanType-2.1.apk
+adb install -r ScanType-2.2.apk
 ```
 
 ## Pair with your laptop
